@@ -382,8 +382,6 @@ internal fun Engine.registerRebootReceiver(ctx: Context): Boolean {
             addAction(ModuleContract.ACTION_EXTERNAL_OFF)
             addAction(ModuleContract.ACTION_START_PROBE)
             addAction(ModuleContract.ACTION_STOP_PROBE)
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_USER_UNLOCKED)
         }
