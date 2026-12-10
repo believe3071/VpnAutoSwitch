@@ -113,6 +113,7 @@ internal fun Engine.warmupConfig(ctx: Context, attempt: Int) {
 
     val cfg = ConfigRepo.getOrNull(ctx)
     if (cfg != null) {
+        syncScreenReceiver(ctx)
         when {
             attempt > 0 ->
                 log(ctx, LogCat.BOOT, "config ready after ${attempt * 2}s (source=${ConfigRepo.lastSource()})")
@@ -451,5 +452,53 @@ internal fun Engine.registerBatteryReceiver(ctx: Context) {
         log(ctx, LogCat.BOOT, "battery receiver registered")
     } catch (t: Throwable) {
         log(ctx, LogCat.BOOT, "battery receiver not ready (${t.javaClass.simpleName})")
+    }
+}
+
+
+// ── 锁屏断连的屏幕广播接收器：仅当开启「锁屏后断开 VPN」时才注册 ──
+// SCREEN_ON/SCREEN_OFF 是高系统广播；无条件在 system_server 里注册，亮屏收尾时会走
+// IntentFirewall→PackageManager 快照，包管理繁忙时可能超时 → system_server ANR。
+// 这里把这两个 action 从主接收器移出，按开关状态单独注册/注销。
+private var screenReceiver: android.content.BroadcastReceiver? = null
+
+internal fun Engine.syncScreenReceiver(ctx: Context) {
+    val need = try {
+        ConfigRepo.getOrNull(ctx)?.disconnectOnScreenOff == true
+    } catch (t: Throwable) {
+        false
+    }
+    val self = this
+    if (need && screenReceiver == null) {
+        val r = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> self.onScreenOff(context ?: ctx)
+                    Intent.ACTION_SCREEN_ON -> self.cancelScreenOffTimer(context ?: ctx)
+                }
+            }
+        }
+        try {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                ctx.registerReceiver(r, filter, REBOOT_PERMISSION, handler, Context.RECEIVER_EXPORTED)
+            } else {
+                ctx.registerReceiver(r, filter, REBOOT_PERMISSION, handler)
+            }
+            screenReceiver = r
+            log(ctx, LogCat.BOOT, "screen receiver registered (disconnectOnScreenOff=true)")
+        } catch (t: Throwable) {
+            log(ctx, LogCat.BOOT, "screen receiver not ready (${t.javaClass.simpleName})")
+        }
+    } else if (!need && screenReceiver != null) {
+        try {
+            screenReceiver?.let { ctx.unregisterReceiver(it) }
+        } catch (_: Throwable) {
+        }
+        screenReceiver = null
+        log(ctx, LogCat.BOOT, "screen receiver unregistered (disconnectOnScreenOff=false)")
     }
 }
