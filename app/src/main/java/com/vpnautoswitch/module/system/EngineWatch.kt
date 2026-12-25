@@ -38,19 +38,22 @@ internal fun Engine.watchdogTick() {
         return
     }
 
-    // 重算时段窗口状态并维持边界定时器。窗口状态是「环境触发条件」，
-    // 看门狗每拍顺带刷新一次，精确到分钟的切换由 EngineSchedule 的边界定时保证
-    refreshSchedule(ctx, raw)
-
-    // 低电量门控：广播可能漏投，看门狗每拍读一次电量兜底。
-    // 刚进入低电量就关掉 VPN 并结束本拍，免得同拍下面的分支又把它连回来。
-    val batteryChanged = refreshBattery(ctx, raw)
-    if (batteryChanged && batteryLow) {
-        reactToBatteryChange(ctx, true)
-        handler.postDelayed(watchdog, RECONCILE_INTERVAL_MS)
-        return
+    // 重算时段窗口状态并维持边界定时器；低电量读 sticky 广播兜底（广播本身仍即时触发）。
+    // 连接窗口 900ms 一拍时没必要每拍都重排定时器和读一次电量，按 ENV_REFRESH_MIN_MS
+    // 节流；正常 5 秒一拍照旧每拍刷新。刚进入低电量就关掉 VPN 并结束本拍，
+    // 免得同拍下面的分支又把它连回来。
+    val nowElapsed = SystemClock.elapsedRealtime()
+    if (EnginePolicy.shouldRefreshEnv(nowElapsed, lastEnvRefreshAt, ENV_REFRESH_MIN_MS)) {
+        lastEnvRefreshAt = nowElapsed
+        refreshSchedule(ctx, raw)
+        val batteryChanged = refreshBattery(ctx, raw)
+        if (batteryChanged && batteryLow) {
+            reactToBatteryChange(ctx, true)
+            handler.postDelayed(watchdog, RECONCILE_INTERVAL_MS)
+            return
+        }
+        if (batteryChanged) reactToBatteryChange(ctx, true)
     }
-    if (batteryChanged) reactToBatteryChange(ctx, true)
 
     // 这一拍只读一次常驻状态：原来 1~3 个分支各读一遍 Settings.Secure。
     // 用 isVpnOn 而不是只看接管标记：客户端自己连上的隧道也要算「开着」，
@@ -217,6 +220,23 @@ internal fun Engine.watchdogTick() {
     }
 
     if (targets.isEmpty()) {
+        // 冷启动中：prewarm 已经开了 VPN，但前台回调还没把目标写进 aliveTargets。
+        // 只要进程还在，就放宽限等 foreground 确立，别把「尚未确立」当成「已经退出」（#30）。
+        val gracePkg = launchGracePkg
+        if (gracePkg != null &&
+            EnginePolicy.inLaunchGrace(
+                now = SystemClock.elapsedRealtime(),
+                gracePkg = gracePkg,
+                graceUntil = launchGraceUntil,
+                pkg = gracePkg,
+                processAlive = isProcessAlive(ctx, gracePkg),
+                windowMs = LAUNCH_GRACE_MS,
+            )
+        ) {
+            handler.postDelayed(watchdog, RECONCILE_CONNECTING_MS)
+            return
+        }
+        launchGracePkg = null
         // 兜底：目标进程都没了，VPN 却还开着（例如进程死亡事件被系统吞了），
         // 只要这轮是模块拉起的、且没有「打开即关闭」的应用在压制，就直接关掉。
         if (autoSession && offAppForeground == null && (active || hasVpnTransport(ctx))) {

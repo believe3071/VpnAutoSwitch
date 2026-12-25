@@ -287,6 +287,32 @@ internal object EnginePolicy {
         uiShownAt != 0L && now - uiShownAt in 0..windowMs
 
     /**
+     * 目标应用是否仍在冷启动的「前台尚未确立」宽限窗口内（#30）。
+     *
+     * 必须同时满足：包名对得上、窗口未过期、进程还活着。进程已经没了说明用户
+     * 点了又立刻退出，这时不能拦，否则 VPN 会白白多开十秒。
+     * [graceUntil] 减去 [now] 超过 [windowMs] 视为时钟回拨，保守不拦。
+     */
+    fun inLaunchGrace(
+        now: Long,
+        gracePkg: String?,
+        graceUntil: Long,
+        pkg: String,
+        processAlive: Boolean,
+        windowMs: Long,
+    ): Boolean {
+        if (now < 0L || gracePkg == null || gracePkg != pkg || !processAlive || graceUntil <= 0L) {
+            return false
+        }
+        val remaining = graceUntil - now
+        return remaining in 1..windowMs
+    }
+
+    /** 看门狗快拍时，时段/电量这类环境读数要不要重刷 */
+    fun shouldRefreshEnv(now: Long, lastAt: Long, minIntervalMs: Long): Boolean =
+        lastAt == 0L || now < lastAt || now - lastAt >= minIntervalMs
+
+    /**
      * 离开一个目标后，是不是该把整段会话收掉。
      *
      * 三种口径：
@@ -479,6 +505,21 @@ internal object EnginePolicy {
      * 三指上滑关掉应用、VPN 没断开，日志里干干净净，只能靠读代码猜是哪些条件
      * 没满足——而其中多数是配置问题，用户自己就能改。
      */
+    /**
+     * 这个包是不是默认组或任意启用规则组的目标应用。
+     *
+     * 「划掉任务」的主路径和延时复查必须共用同一份口径：以前复查只查
+     * [Config.targets]，规则组应用走「仍是前台应用 → 两秒后复查」这条路径时
+     * 会被判成 NOT_TARGET，划掉后 VPN 不断。
+     */
+    fun isTargetPackage(cfg: Config, pkg: String): Boolean =
+        cfg.targets.contains(pkg) || cfg.rules.any { it.enabled && pkg in it.targets }
+
+    /** 默认组或任意启用规则组正在使用的 VPN 客户端（适配向导可按组逐个测试） */
+    fun isConfiguredClient(cfg: Config, pkg: String): Boolean =
+        pkg.isNotEmpty() && (pkg == cfg.vpnPackage ||
+            cfg.rules.any { it.enabled && it.vpnPackage == pkg })
+
     fun taskRemovalVerdict(
         enabled: Boolean,
         featureEnabled: Boolean,
